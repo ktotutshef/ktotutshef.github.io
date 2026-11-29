@@ -335,12 +335,12 @@ function supaRoomApi(url, key) {
      and closes the channel when a client exceeds that (it happened on question 2). */
   const client = window.supabase.createClient(url, key, { realtime: { params: { eventsPerSecond: 40 } } });
   const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
-  const BEAT = 3000, STALE = 20000;
+  const STALE = 35000; /* host repeats its state every 5 s, players every 12 s: keeps traffic low when many play */
   return {
     async join(name) {
       const me = uid();
       const ch = client.channel(name, { config: { broadcast: { self: false, ack: false } } });
-      let state = {}, seq = 0, timer = null, alive = true;
+      let state = {}, seq = 0, timer = null, alive = true, sentAt = 0;
       const others = new Map(); /* peer -> { s, n, at } */
       const hs = new Set();
       const snap = () => {
@@ -350,7 +350,7 @@ function supaRoomApi(url, key) {
       };
       let last = snap();
       const emit = () => { last = snap(); hs.forEach((h) => { try { h({ peers: last }); } catch (e) {} }); };
-      const send = () => { timer = null; if (!alive) return; ch.send({ type: "broadcast", event: "st", payload: { k: me, n: ++seq, s: state } }).catch(() => {}); };
+      const send = () => { timer = null; if (!alive) return; sentAt = Date.now(); ch.send({ type: "broadcast", event: "st", payload: { k: me, n: ++seq, s: state } }).catch(() => {}); };
       const soon = (ms) => { if (!timer) timer = setTimeout(send, ms); };
       ch.on("broadcast", { event: "st" }, ({ payload: m }) => {
         if (!m || !m.k || m.k === me) return;
@@ -371,7 +371,7 @@ function supaRoomApi(url, key) {
         });
       });
       soon(10);
-      const beat = setInterval(() => { send(); emit(); }, BEAT);
+      const beat = setInterval(() => { const every = state.role === "host" ? 5000 : 12000; if (Date.now() - sentAt >= every) send(); emit(); }, 1000);
       return {
         name,
         presence(p) {
