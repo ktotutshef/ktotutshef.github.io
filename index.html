@@ -577,7 +577,7 @@ const Sound = (() => {
     };
   }
   const menu = channel(["audio/music.mp3"], 0.35);
-  const game = channel(["audio/bg1.mp3", "audio/bg2.mp3", "audio/bg3.mp3"], 0.14);
+  const game = channel(["audio/bg2.mp3", "audio/bg3.mp3"], 0.14);
   let on = false, scene = "home";
   function apply() { const inRound = ["q", "rev"].includes(scene); menu.set(on && !inRound); game.set(on && inRound); }
   return {
