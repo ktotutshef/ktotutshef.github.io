@@ -331,44 +331,63 @@ const S = {
 const SUPA_URL = "https://ljznobxivlrsegsiznco.supabase.co";
 const SUPA_KEY = "sb_publishable_UawNgU3dh1LffzsXw0Fewg_4yXkIfwH";
 function supaRoomApi(url, key) {
-  const client = window.supabase.createClient(url, key, { realtime: { params: { eventsPerSecond: 20 } } });
+  /* Game state travels over Broadcast, not Presence: Supabase allows only 5 Presence updates per client per 30 s
+     and closes the channel when a client exceeds that (it happened on question 2). */
+  const client = window.supabase.createClient(url, key, { realtime: { params: { eventsPerSecond: 40 } } });
   const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
+  const BEAT = 3000, STALE = 20000;
   return {
     async join(name) {
       const me = uid();
-      const ch = client.channel(name, { config: { presence: { key: me } } });
-      let state = {}, snap = [], timer = null;
+      const ch = client.channel(name, { config: { broadcast: { self: false, ack: false } } });
+      let state = {}, seq = 0, timer = null, alive = true;
+      const others = new Map(); /* peer -> { s, n, at } */
       const hs = new Set();
-      const emit = () => hs.forEach((h) => { try { h({ peers: snap }); } catch (e) {} });
-      const rebuild = () => {
-        const ps = ch.presenceState();
-        snap = Object.entries(ps).map(([k, metas]) => {
-          const m = (metas && metas[metas.length - 1]) || {};
-          return { peer: k, by: null, isMe: k === me, sameTab: k === me, kind: "viewer", guest: false, presence: k === me ? state : (m.s || {}), updatedAt: m.t || 0 };
-        });
-        if (!snap.some((p) => p.sameTab)) snap.push({ peer: me, by: null, isMe: true, sameTab: true, kind: "viewer", guest: false, presence: state, updatedAt: Date.now() });
-        emit();
+      const snap = () => {
+        const now = Date.now(), out = [{ peer: me, by: null, isMe: true, sameTab: true, kind: "viewer", guest: false, presence: state, updatedAt: now }];
+        for (const [k, v] of others) if (now - v.at < STALE) out.push({ peer: k, by: null, isMe: false, sameTab: false, kind: "viewer", guest: false, presence: v.s, updatedAt: v.at });
+        return out;
       };
-      ch.on("presence", { event: "sync" }, rebuild);
-      await new Promise((res, rej) => {
-        const to = setTimeout(() => rej(new Error("timeout")), 12000);
-        ch.subscribe((st) => { if (st === "SUBSCRIBED") { clearTimeout(to); res(); } else if (st === "CHANNEL_ERROR" || st === "TIMED_OUT") { clearTimeout(to); rej(new Error(st)); } });
+      let last = snap();
+      const emit = () => { last = snap(); hs.forEach((h) => { try { h({ peers: last }); } catch (e) {} }); };
+      const send = () => { timer = null; if (!alive) return; ch.send({ type: "broadcast", event: "st", payload: { k: me, n: ++seq, s: state } }).catch(() => {}); };
+      const soon = (ms) => { if (!timer) timer = setTimeout(send, ms); };
+      ch.on("broadcast", { event: "st" }, ({ payload: m }) => {
+        if (!m || !m.k || m.k === me) return;
+        const o = others.get(m.k);
+        if (o && m.n <= o.n && Date.now() - o.at < STALE) { o.at = Date.now(); return; }
+        const isNew = !o || Date.now() - o.at >= STALE;
+        others.set(m.k, { s: m.s || {}, n: m.n, at: Date.now() });
+        if (isNew) soon(60);
+        emit();
       });
-      rebuild();
-      const flush = () => { timer = null; ch.track({ s: state, t: Date.now() }).catch(() => {}); };
+      ch.on("broadcast", { event: "bye" }, ({ payload: m }) => { if (m && others.delete(m.k)) emit(); });
+      await new Promise((res, rej) => {
+        let done = false;
+        const to = setTimeout(() => { if (!done) { done = true; rej(new Error("timeout")); } }, 12000);
+        ch.subscribe((st) => {
+          if (st === "SUBSCRIBED") { if (!done) { done = true; clearTimeout(to); res(); } else soon(30); }
+          else if (!done && (st === "CHANNEL_ERROR" || st === "TIMED_OUT")) { done = true; clearTimeout(to); rej(new Error(st)); }
+        });
+      });
+      soon(10);
+      const beat = setInterval(() => { send(); emit(); }, BEAT);
       return {
         name,
         presence(p) {
           state = { ...state };
           for (const k in p) { if (p[k] === null) delete state[k]; else state[k] = p[k]; }
-          const mine = snap.find((x) => x.sameTab); if (mine) mine.presence = state;
-          if (!timer) timer = setTimeout(flush, 120);
+          soon(80);
           emit();
           return Promise.resolve();
         },
-        peers: () => snap,
-        onPeers(h) { hs.add(h); queueMicrotask(() => h({ peers: snap })); return () => hs.delete(h); },
-        async leave() { hs.clear(); clearTimeout(timer); try { await ch.untrack(); } catch (e) {} try { await client.removeChannel(ch); } catch (e) {} },
+        peers: () => last,
+        onPeers(h) { hs.add(h); queueMicrotask(() => h({ peers: last })); return () => hs.delete(h); },
+        async leave() {
+          alive = false; hs.clear(); clearTimeout(timer); clearInterval(beat);
+          try { await ch.send({ type: "broadcast", event: "bye", payload: { k: me } }); } catch (e) {}
+          try { await client.removeChannel(ch); } catch (e) {}
+        },
       };
     },
   };
