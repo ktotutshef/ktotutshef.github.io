@@ -555,25 +555,35 @@ const Sound = (() => {
   const vol = { click: 0.5, tick: 0.45, select: 0.7 };
   const base = {};
   for (const k of names) { try { const a = new Audio(`audio/${k}.mp3`); a.preload = "auto"; base[k] = a; } catch (e) {} }
+  /* Music volume goes through Web Audio: on iPhone an <audio> element ignores .volume,
+     so a fade-out never finished, music never paused, and both tracks played at once. */
+  let ctx = null;
+  function audioCtx() {
+    if (ctx) return ctx;
+    try { const C = window.AudioContext || window.webkitAudioContext; if (C) ctx = new C(); } catch (e) { ctx = null; }
+    return ctx;
+  }
   function channel(srcs, maxVol) {
-    let el = null, i = 0, fadeT = null;
+    let el = null, gain = null, i = 0, stopT = null;
     function ensure() {
       if (el) return;
-      el = new Audio(srcs[0]); el.loop = srcs.length === 1; el.volume = 0;
+      el = new Audio(srcs[0]); el.loop = srcs.length === 1; el.preload = "auto";
       el.addEventListener("ended", () => { i = (i + 1) % srcs.length; el.src = srcs[i]; el.play().catch(() => {}); });
+      const c = audioCtx();
+      if (c) { try { const n = c.createMediaElementSource(el); gain = c.createGain(); gain.gain.value = 0; n.connect(gain).connect(c.destination); } catch (e) { gain = null; } }
+      if (!gain) el.volume = 0;
     }
     return {
       set(want) {
         if (!el && !want) return;
         ensure();
-        const target = want ? maxVol : 0;
-        if (want && el.paused) el.play().catch(() => {});
-        clearInterval(fadeT);
-        fadeT = setInterval(() => {
-          const v = el.volume, d = target - v;
-          if (Math.abs(d) < 0.02) { el.volume = target; clearInterval(fadeT); if (target === 0) el.pause(); }
-          else el.volume = Math.min(1, Math.max(0, v + Math.sign(d) * 0.02));
-        }, 50);
+        clearTimeout(stopT);
+        const c = ctx, target = want ? maxVol : 0;
+        if (want) { if (c && c.state === "suspended") c.resume().catch(() => {}); if (el.paused) el.play().catch(() => {}); }
+        if (gain && c) {
+          const t = c.currentTime; gain.gain.cancelScheduledValues(t); gain.gain.setValueAtTime(gain.gain.value, t); gain.gain.linearRampToValueAtTime(target, t + 0.6);
+        } else { try { el.volume = target; } catch (e) {} }
+        if (!want) stopT = setTimeout(() => { el.pause(); }, gain ? 650 : 0);
       },
     };
   }
