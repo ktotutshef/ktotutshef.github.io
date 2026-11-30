@@ -203,6 +203,7 @@ select { font: inherit; padding: 10px; border-radius: 10px; border: 2px solid va
 .bonus span { font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
 .rules { margin: 0; padding-left: 1.2em; display: flex; flex-direction: column; gap: 6px; font-size: 15px; }
 .foot { text-align: center; }
+.note.warn { background: var(--yellow); color: #1E0A08; padding: 12px 14px; border-radius: 12px; font-weight: 700; }
 </style>
 
 <div class="wrap" id="app" aria-live="polite"></div>
@@ -381,6 +382,16 @@ function supaRoomApi(projects) {
       });
       soon(10);
       const beat = setInterval(() => { const every = state.role === "host" ? 15000 : 30000; if (Date.now() - sentAt >= every) send(); emit(); }, 1000);
+      /* Phones (and in-app browsers of Instagram/Telegram) freeze the page and drop the socket when it goes to the
+         background, often without telling us. On return: reconnect if needed and resend our state right away. */
+      const wake = () => {
+        if (document.visibilityState !== "visible" || !alive) return;
+        try { if (!client.realtime.isConnected()) client.realtime.connect(); } catch (e) {}
+        soon(150);
+      };
+      document.addEventListener("visibilitychange", wake);
+      window.addEventListener("online", wake);
+      window.addEventListener("pageshow", wake);
       return {
         name,
         presence(p) {
@@ -393,7 +404,7 @@ function supaRoomApi(projects) {
         peers: () => last,
         onPeers(h) { hs.add(h); queueMicrotask(() => h({ peers: last })); return () => hs.delete(h); },
         async leave() {
-          alive = false; hs.clear(); clearTimeout(timer); clearInterval(beat);
+          alive = false; hs.clear(); clearTimeout(timer); clearInterval(beat); document.removeEventListener("visibilitychange", wake); window.removeEventListener("online", wake); window.removeEventListener("pageshow", wake);
           try { await ch.send({ type: "broadcast", event: "bye", payload: { k: me } }); } catch (e) {}
           try { await client.removeChannel(ch); } catch (e) {}
         },
@@ -661,7 +672,10 @@ function viewHome() {
   const net = S.roomApi;
   const netNote = net === undefined ? `<p class="note">Проверяем, можно ли играть по сети…</p>`
     : net === null ? `<p class="note">Сетевая игра сейчас недоступна — проверь интернет и обнови страницу. А пока можно сыграть одному.</p>` : "";
+  const inApp = /Instagram|FBAN|FBAV|Telegram|TelegramWebview|VKClient|; wv\)/i.test(navigator.userAgent || "") || typeof window.TelegramWebviewProxy !== "undefined";
+  const inAppNote = inApp ? `<p class="note warn">Ты открыл игру внутри Instagram или Telegram — тут связь с друзьями может обрываться. Нажми «⋯» вверху → «Открыть в браузере».</p>` : "";
   return `${header()}
+  ${inAppNote}
   <h1 class="brand">Кто тут<br><span>шеф?</span></h1>
   <p class="sub">Фанатский квиз по сериалу «Кухня»: 500 вопросов от «Огузка» до «Алкошефа». Собери друзей по коду комнаты и узнай, кто тут шеф, а кто Огузок.</p>
   <section class="ticket stack">
