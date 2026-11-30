@@ -336,7 +336,7 @@ function supaRoomApi(url, key) {
      and closes the channel when a client exceeds that (it happened on question 2). */
   const client = window.supabase.createClient(url, key, { realtime: { params: { eventsPerSecond: 40 } } });
   const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
-  const STALE = 35000; /* host repeats its state every 5 s, players every 12 s: keeps traffic low when many play */
+  const STALE = 50000; /* host repeats its state every 15 s, players every 30 s: Supabase Free allows 100 events/s for the whole project, each delivery counts */
   return {
     async join(name) {
       const me = uid();
@@ -367,12 +367,12 @@ function supaRoomApi(url, key) {
         let done = false;
         const to = setTimeout(() => { if (!done) { done = true; rej(new Error("timeout")); } }, 12000);
         ch.subscribe((st) => {
-          if (st === "SUBSCRIBED") { if (!done) { done = true; clearTimeout(to); res(); } else soon(30); }
+          if (st === "SUBSCRIBED") { if (!done) { done = true; clearTimeout(to); res(); } else soon(300 + Math.random() * 2500); /* rejoin after a drop: spread the resends */ }
           else if (!done && (st === "CHANNEL_ERROR" || st === "TIMED_OUT")) { done = true; clearTimeout(to); rej(new Error(st)); }
         });
       });
       soon(10);
-      const beat = setInterval(() => { const every = state.role === "host" ? 5000 : 12000; if (Date.now() - sentAt >= every) send(); emit(); }, 1000);
+      const beat = setInterval(() => { const every = state.role === "host" ? 15000 : 30000; if (Date.now() - sentAt >= every) send(); emit(); }, 1000);
       return {
         name,
         presence(p) {
@@ -685,8 +685,8 @@ function viewWait() {
 function viewGone() {
   return `${header()}
   <section class="ticket stack">
-    <h2>Ведущий ушёл с кухни</h2>
-    <p class="note">Игра остановилась, потому что ведущий закрыл страницу. Попросите его создать новую комнату.</p>
+    <h2>Ведущий пропал со связи</h2>
+    <p class="note">Ждём его возвращения — игра продолжится сама, как только связь восстановится. Если ведущий закрыл страницу, попросите его создать новую комнату.</p>
     <button class="btn primary" id="leave2">На главную</button>
   </section>`;
 }
