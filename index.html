@@ -329,17 +329,25 @@ const S = {
   screenKey: "",
 };
 
-const SUPA_URL = "https://ljznobxivlrsegsiznco.supabase.co";
-const SUPA_KEY = "sb_publishable_UawNgU3dh1LffzsXw0Fewg_4yXkIfwH";
-function supaRoomApi(url, key) {
+const SUPA = [["https://ljznobxivlrsegsiznco.supabase.co", "sb_publishable_UawNgU3dh1LffzsXw0Fewg_4yXkIfwH"], ["https://golglaywxqyvcuxlytsu.supabase.co", "sb_publishable_G1cSByQdwUkVir1keWcXdg_ywhUT5iX"]];
+function supaRoomApi(projects) {
   /* Game state travels over Broadcast, not Presence: Supabase allows only 5 Presence updates per client per 30 s
      and closes the channel when a client exceeds that (it happened on question 2). */
-  const client = window.supabase.createClient(url, key, { realtime: { params: { eventsPerSecond: 40 } } });
+  /* Rooms are spread over several free Supabase projects by their name, so each project's 100 events/s
+     and 200 connections are shared by fewer rooms. Everyone in a room computes the same project. */
+  const clients = [];
+  const clientFor = (name) => {
+    let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    const i = h % projects.length;
+    if (!clients[i]) clients[i] = window.supabase.createClient(projects[i][0], projects[i][1], { realtime: { params: { eventsPerSecond: 40 } } });
+    return clients[i];
+  };
   const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36));
   const STALE = 50000; /* host repeats its state every 15 s, players every 30 s: Supabase Free allows 100 events/s for the whole project, each delivery counts */
   return {
     async join(name) {
       const me = uid();
+      const client = clientFor(name);
       const ch = client.channel(name, { config: { broadcast: { self: false, ack: false } } });
       let state = {}, seq = 0, timer = null, alive = true, sentAt = 0;
       const others = new Map(); /* peer -> { s, n, at } */
@@ -394,7 +402,7 @@ function supaRoomApi(url, key) {
   };
 }
 queueMicrotask(async () => {
-  try { S.roomApi = (window.supabase && SUPA_URL.startsWith("https://")) ? supaRoomApi(SUPA_URL, SUPA_KEY) : null; }
+  try { S.roomApi = (window.supabase && SUPA.length && SUPA[0][0].startsWith("https://")) ? supaRoomApi(SUPA) : null; }
   catch (e) { S.roomApi = null; }
   if (!S.room) render(true);
 });
